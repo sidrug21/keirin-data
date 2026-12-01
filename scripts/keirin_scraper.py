@@ -368,43 +368,58 @@ def parse_race(venue_slug, race_id):
     except Exception:
         pass
 
-    # --- 払戻金テーブル（正規化マッチで特定・二車連単・三連勝単・三連複・ワイドを構造化取得）---
-    ni_sha_tan  = ""
+    # --- 払戻金テーブル（2車単・3連単・3連複・ワイド）---
+    ni_sha_tan = ""
     san_ren_tan = ""
     san_ren_fuku = ""
     wide_list = []
+
     try:
         for t in tables:
-            t_str_norm = t.to_string().replace(" ", "").replace("\u3000", "")
-            if ("車連単" not in t_str_norm and "連勝単" not in t_str_norm
-                    and "連複" not in t_str_norm and "ワイド" not in t_str_norm):
+            # テーブル内の文字列を連結して空白を除去
+            s = "".join(
+                str(v) for v in t.to_numpy().flatten()
+                if pd.notna(v)
+            )
+            s = re.sub(r"\\s+", "", s)
+
+            # 払戻金テーブルを特定
+            # 一部の券種が未発売・欠落していても、他の券種を取得できるようにする
+            if not any(x in s for x in ["2車連単", "3連勝単", "3連勝複", "ワイド"]):
                 continue
-            for row_vals_raw in t.values:
-                vals_norm = [str(v).replace(" ", "").replace("\u3000", "") for v in row_vals_raw]
-                vals_orig = [str(v) for v in row_vals_raw]
-                for j, v in enumerate(vals_norm):
-                    if v == "単" and j > 0:
-                        prev = vals_norm[j - 1]
-                        nxt  = vals_orig[j + 1].strip() if j + 1 < len(vals_orig) else ""
-                        if "車連" in prev and not ni_sha_tan:
-                            ni_sha_tan = nxt
-                        if "連勝" in prev and not san_ren_tan:
-                            san_ren_tan = nxt
-                    if v == "複" and j > 0:
-                        prev = vals_norm[j - 1]
-                        nxt  = vals_orig[j + 1].strip() if j + 1 < len(vals_orig) else ""
-                        if "連勝" in prev and not san_ren_fuku:
-                            san_ren_fuku = nxt
-                    # ワイド: "ワイド" 単独セル or "ワイ"+"ド" 分割セルに対応
-                    is_wide = (v == "ワイド") or (v == "ド" and j > 0 and "ワイ" in vals_norm[j - 1])
-                    if is_wide and j + 1 < len(vals_orig):
-                        nxt = vals_orig[j + 1].strip()
-                        if nxt and nxt not in ("nan", "NaN"):
-                            wide_list.append(nxt)
+
+            # 2車単
+            m = re.search(r"2車連単(\\d-\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            if m:
+                ni_sha_tan = f"{m.group(1)} {m.group(2)}"
+
+            # 3連単
+            m = re.search(r"3連勝単(\\d-\\d-\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            if m:
+                san_ren_tan = f"{m.group(1)} {m.group(2)}"
+
+            # 3連複
+            m = re.search(r"3連勝複(\\d=\\d=\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            if m:
+                san_ren_fuku = f"{m.group(1)} {m.group(2)}"
+
+            # ワイド（全組み合わせ）
+            for section in s.split("ワイド")[1:]:
+                wide_list.extend(
+                    f"{pair} {payout}"
+                    for pair, payout in re.findall(
+                        r"(\\d=\\d)([\\d,]+円(?:\\(\\d+\\))?)",
+                        section
+                    )
+                )
+
             break
-    except Exception:
-        pass
-    wide = " / ".join(wide_list) if wide_list else ""
+
+    except Exception as e:
+        print(f"  ⚠️ 払戻金取得エラー {race_id}: {e}")
+
+    # ワイドの重複を除去
+    wide = " / ".join(dict.fromkeys(wide_list))
 
     MARK_MAP = {"◎": 6, "○": 5, "△": 4, "▲": 3, "注": 2, "×": 1}
 
@@ -571,3 +586,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
