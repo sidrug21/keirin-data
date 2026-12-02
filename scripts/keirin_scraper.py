@@ -369,6 +369,8 @@ def parse_race(venue_slug, race_id):
         pass
 
     # --- 払戻金テーブル（2車単・3連単・3連複・ワイド）---
+    import re
+
     ni_sha_tan = ""
     san_ren_tan = ""
     san_ren_fuku = ""
@@ -376,49 +378,47 @@ def parse_race(venue_slug, race_id):
 
     try:
         for t in tables:
-            # テーブル内の文字列を連結して空白を除去
             s = "".join(
                 str(v) for v in t.to_numpy().flatten()
                 if pd.notna(v)
             )
-            s = re.sub(r"\\s+", "", s)
+            s = re.sub(r"\s+", "", s)
 
-            # 払戻金テーブルを特定
-            # 一部の券種が未発売・欠落していても、他の券種を取得できるようにする
-            if not any(x in s for x in ["2車連単", "3連勝単", "3連勝複", "ワイド"]):
+            if not any(x in s for x in [
+                "2車連単", "3連勝単", "3連勝複", "ワイド"
+            ]):
                 continue
 
-            # 2車単
-            m = re.search(r"2車連単(\\d-\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            m = re.search(r"2車連単(\d-\d)([\d,]+円(?:\(\d+\))?)", s)
             if m:
                 ni_sha_tan = f"{m.group(1)} {m.group(2)}"
 
-            # 3連単
-            m = re.search(r"3連勝単(\\d-\\d-\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            m = re.search(r"3連勝単(\d-\d-\d)([\d,]+円(?:\(\d+\))?)", s)
             if m:
                 san_ren_tan = f"{m.group(1)} {m.group(2)}"
 
-            # 3連複
-            m = re.search(r"3連勝複(\\d=\\d=\\d)([\\d,]+円(?:\\(\\d+\\))?)", s)
+            m = re.search(r"3連勝複(\d=\d=\d)([\d,]+円(?:\(\d+\))?)", s)
             if m:
                 san_ren_fuku = f"{m.group(1)} {m.group(2)}"
 
-            # ワイド（全組み合わせ）
-            for section in s.split("ワイド")[1:]:
-                wide_list.extend(
+            # ワイドは最初の記載だけ取得し、重複を防ぐ
+            if "ワイド" in s:
+                wide_section = s.split("ワイド", 1)[1]
+                wide_section = wide_section.split("2枠連単", 1)[0]
+
+                wide_list = [
                     f"{pair} {payout}"
                     for pair, payout in re.findall(
-                        r"(\\d=\\d)([\\d,]+円(?:\\(\\d+\\))?)",
-                        section
+                        r"(\d=\d)([\d,]+円(?:\(\d+\))?)",
+                        wide_section
                     )
-                )
+                ]
 
             break
 
     except Exception as e:
-        print(f"  ⚠️ 払戻金取得エラー {race_id}: {e}")
+        print(f"  払戻金取得エラー {race_id}: {e}")
 
-    # ワイドの重複を除去
     wide = " / ".join(dict.fromkeys(wide_list))
 
     MARK_MAP = {"◎": 6, "○": 5, "△": 4, "▲": 3, "注": 2, "×": 1}
@@ -586,4 +586,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
