@@ -238,6 +238,59 @@ def get_races_for_month(year, month):
 
 # ========== Step2: レース詳細ページをパース ==========
 
+
+PREFS = "北海道 青森 岩手 宮城 秋田 山形 福島 茨城 栃木 群馬 埼玉 千葉 東京 神奈川 新潟 富山 石川 福井 山梨 長野 岐阜 静岡 愛知 三重 滋賀 京都 大阪 兵庫 奈良 和歌山 鳥取 島根 岡山 広島 山口 徳島 香川 愛媛 高知 福岡 佐賀 長崎 熊本 大分 宮崎 鹿児島 沖縄".split()
+def clean(v):
+    return "" if pd.isna(v) or str(v).strip().lower() in ("nan", "none", "<na>") else str(v).strip()
+def split_player(raw):
+    for pref in sorted(PREFS, key=len, reverse=True):
+        pattern = r"^(.+?)\s+" + r"\s*".join(pref) + r"\s*/\s*(\d+)\s*/\s*(\d+)\s*$"
+        m = re.match(pattern, raw, re.S)
+        if m: return m[1].strip(), pref, m[2], m[3]
+    return raw, "", "", ""
+def car(v):
+    s = clean(v)
+    return s[0] if re.fullmatch(r"[1-9](?:\.0)?", s) else ""
+def result_rows(tables):
+    aliases = {"rank": ("着順",), "banum": ("車番",), "agari": ("上り", "上がり"), "finish_type": ("決まり手", "決り手", "決まリ手"), "margin": ("着差",), "win_lose": ("勝敗因", "勝敗原因")}
+    def norm(x): return re.sub(r"\s+", "", clean(x))
+    best = {}
+    for t in tables:
+        headers = [[norm(x) for x in (c if isinstance(c, tuple) else (c,))] for c in t.columns]
+        candidates = [(headers, 0)] + [([[norm(x)] for x in t.iloc[i]], i+1) for i in range(min(4,len(t)))]
+        for h, start in candidates:
+            ix = {k: next((i for i, parts in enumerate(h) if any(x in names for x in parts)), None) for k,names in aliases.items()}
+            if ix['rank'] is None or ix['banum'] is None: continue
+            if not any(ix[k] is not None for k in ('agari','finish_type','margin')): continue
+            found = {}
+            for row in t.iloc[start:].itertuples(index=False, name=None):
+                b = car(row[ix['banum']]); rank = clean(row[ix['rank']])
+                if not b or not re.fullmatch(r"[1-9](?:\.0)?|[1-9]着|失格|失|落車|落|棄権|棄|欠場|欠|中止|再乗|同着",rank): continue
+                found[b] = {k: clean(row[i]) if i is not None else "" for k,i in ix.items() if k != 'banum'}
+                found[b]['rank'] = re.sub(r"(?:\.0|着)$", "", rank) if rank != '同着' else rank
+            if len(found)>len(best): best=found
+    return best
+
+def extract_lineup(html, rows):
+    soup = BeautifulSoup(html, "html.parser")
+    expected = {r['banum'] for r in rows}
+    for dl in soup.select('dl.racecard_footer-contents'):
+        dt = dl.find('dt')
+        if not dt or dt.get_text(strip=True) != '並び予想': continue
+        for pos in dl.select('.line_position'):
+            groups, current = [], []
+            for item in pos.select('.icon_p'):
+                if 'space' in item.get('class', []):
+                    if current: groups.append(current); current = []
+                    continue
+                nums = [x.get_text(strip=True) for x in item.find_all('span') if any(re.fullmatch(r'p00[1-9]', c) for c in x.get('class', []))]
+                if len(nums) == 1: current.append(nums[0])
+            if current: groups.append(current)
+            flat = [n for g in groups for n in g]
+            if flat and len(flat) == len(expected) and set(flat) == expected:
+                return ' / '.join('-'.join(g) for g in groups)
+    return ''
+
 def parse_race(venue_slug, race_id):
     """
     1ページに出走表・結果・払戻が全て含まれる。
@@ -332,45 +385,9 @@ def parse_race(venue_slug, race_id):
     except Exception:
         pass
 
-    # --- レース結果テーブル（"着 順"が独立した列名として存在するテーブルを特定）---
-    result_lookup = {}
-    try:
-        for t in tables:
-            flat_cols = [flatten_col(c) for c in t.columns]
-            flat_cols_norm = [c.replace(" ", "").replace("\u3000", "") for c in flat_cols]
-            # "着順"が独立した列名として存在する（"日付/種目/着順/上り"のような埋め込みは除外）
-            if not any(c == "着順" for c in flat_cols_norm):
-                continue
-            t2 = t.copy()
-            t2.columns = flat_cols
-            rc_banum  = find_col(t2, ["車 番"]) or find_col(t2, ["車番"])
-            rc_rank   = find_col(t2, ["着 順"]) or find_col(t2, ["着順"])
-            rc_agari  = find_col(t2, ["上り"]) or find_col(t2, ["上 り"])
-            rc_finish = find_col(t2, ["決ま"]) or find_col(t2, ["決まり手"])
-            rc_margin = find_col(t2, ["着差"])
-            rc_winlose= find_col(t2, ["勝敗因"])
-            if not (rc_banum and rc_rank):
-                continue
-            for _, row in t2.iterrows():
-                try:
-                    banum = str(int(float(str(row[rc_banum]))))
-                    result_lookup[banum] = {
-                        "rank":        str(row[rc_rank]),
-                        "agari":       str(row[rc_agari])   if rc_agari   else "",
-                        "finish_type": str(row[rc_finish])  if rc_finish  else "",
-                        "margin":      str(row[rc_margin])  if rc_margin  else "",
-                        "win_lose":    str(row[rc_winlose]) if rc_winlose else "",
-                    }
-                except Exception:
-                    continue
-            if result_lookup:
-                break
-    except Exception:
-        pass
+    result_lookup = result_rows(tables)
 
     # --- 払戻金テーブル（2車単・3連単・3連複・ワイド）---
-    import re
-
     ni_sha_tan = ""
     san_ren_tan = ""
     san_ren_fuku = ""
@@ -434,22 +451,15 @@ def parse_race(venue_slug, race_id):
 
         # 選手名・府県・年齢・期別を分割（例: "外崎 一成  北海道/37/94"）
         raw_name = str(player[col_name]) if col_name else ""
-        name, pref, age, term = "", "", "", ""
-        m = re.match(r"(.+?)\s+(\S+)/(\d+)/(\d+)", raw_name)
-        if m:
-            name = m.group(1).strip()
-            pref = m.group(2)
-            age  = m.group(3)
-            term = m.group(4)
-        else:
-            name = raw_name
+        name, pref, age, term = split_player(raw_name)
 
         row = {
             "race_id":      race_id,
             "venue_slug":   venue_slug,
             "date":         date_str,
             "race_no":      race_no,
-            "lineup":       lineup_text,
+            "lineup":       "",
+            "lineup_marks": lineup_text,
             "ni_sha_tan":   ni_sha_tan,
             "san_ren_tan":  san_ren_tan,
             "san_ren_fuku": san_ren_fuku,
@@ -482,6 +492,9 @@ def parse_race(venue_slug, race_id):
 
         rows.append(row)
 
+    lineup = extract_lineup(resp.text, rows)
+    for row in rows:
+        row["lineup"] = lineup
     return rows
 
 # ========== メイン処理 ==========
@@ -518,7 +531,8 @@ def scrape_month(year, month, resume=False):
                 parse_empty += 1
                 if parse_empty <= 5:  # 最初の5件だけ警告表示
                     print(f"  ⚠️  空データ: {venue_slug}/{race_id}")
-            done_items.append((venue_slug, race_id))
+            if rows:
+                done_items.append((venue_slug, race_id))
             human_wait()
 
             if (i + 1) % BATCH_SIZE == 0:
@@ -543,7 +557,12 @@ def scrape_month(year, month, resume=False):
 def save_month_csv(year, month, rows):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     fp = OUTPUT_DIR / f"{year}_{month:02d}_keirin.csv"
-    pd.DataFrame(rows).to_csv(fp, index=False, encoding="utf-8-sig")
+    if not rows:
+        print("Empty result: existing CSV preserved")
+        return fp
+    tmp = fp.with_suffix(".tmp")
+    pd.DataFrame(rows).to_csv(tmp, index=False, encoding="utf-8-sig")
+    tmp.replace(fp)
     print(f"\n💾 保存: {fp} ({len(rows)}行)")
     return fp
 
