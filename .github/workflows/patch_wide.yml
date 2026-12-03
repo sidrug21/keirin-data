@@ -45,8 +45,31 @@ jobs:
           fi
           if ! git diff --cached --quiet; then
             git commit -m "data: backfill race data"
-            git push
+            pushed=false
+            for i in 1 2 3 4 5; do
+              if ! git pull --rebase origin "$GITHUB_REF_NAME"; then
+                git rebase --abort || true
+                echo "::error::同期に失敗しました。データを上書きせず停止します。"
+                exit 1
+              fi
+              if git push origin "HEAD:$GITHUB_REF_NAME"; then
+                pushed=true
+                break
+              fi
+              sleep 10
+            done
+            if [[ "$pushed" != true ]]; then
+              echo "::error::Pushに5回失敗しました。"
+              exit 1
+            fi
           fi
+      - name: 保存失敗時のデータ退避
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-recovery-${{ github.run_id }}
+          path: keirin_data/
+          retention-days: 7
       - name: 自動継続
         if: success() && inputs.cascade && steps.patch.outputs.time_limit_hit == 'true' && steps.patch.outputs.pending != '0'
         env:

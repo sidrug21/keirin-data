@@ -1,43 +1,36 @@
 name: 競輪データ自動収集
-
 on:
   schedule:
-    - cron: '0 0 * * *'
+    - cron: '0 21 * * *'
   workflow_dispatch:
     inputs:
       force_year:
-        description: '強制指定する年（例: 2024）。空白なら自動判断'
+        description: '強制指定する年（空白なら自動判断）'
         required: false
         default: ''
       force_month:
-        description: '強制指定する月（例: 3）。空白なら自動判断'
+        description: '強制指定する月（空白なら自動判断）'
         required: false
         default: ''
-
 permissions:
-  contents: write   # git push に必要
-  actions: write    # workflow起動に必要
-
+  contents: write
+  actions: write
+concurrency:
+  group: keirin-auto-scrape
+  cancel-in-progress: false
 jobs:
   scrape:
     runs-on: ubuntu-latest
     timeout-minutes: 340
-
     steps:
-      - name: リポジトリをチェックアウト
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Python セットアップ
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-
-      - name: 依存ライブラリインストール
-        run: pip install -r requirements.txt
-
+          cache: pip
+      - run: pip install -r requirements.txt
       - name: スクレイピング実行
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -45,32 +38,45 @@ jobs:
           FORCE_YEAR: ${{ github.event.inputs.force_year }}
           FORCE_MONTH: ${{ github.event.inputs.force_month }}
         run: python scripts/auto_runner.py
-
       - name: CSVをGitにコミット＆プッシュ
         if: always()
         id: git_push
         run: |
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add keirin_data/
+          git add -- keirin_data/
           if git diff --cached --quiet; then
-            echo "has_changes=false" >> $GITHUB_OUTPUT
-            echo "変更なし。スキップします。"
-          else
-            TODAY=$(date '+%Y-%m-%d %H:%M')
-            git commit -m "🚴 競輪データ自動更新 ${TODAY}"
-            # 並列実行時の競合対策: pull --rebase してからpush（最大5回リトライ）
-            for i in 1 2 3 4 5; do
-              git pull --rebase && git push && break
-              echo "Push失敗 (試行${i}/5)、10秒後リトライ..."
-              sleep 10
-            done
-            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-
+          git commit -m "競輪データ自動更新 $(date '+%Y-%m-%d %H:%M')"
+          pushed=false
+          for i in 1 2 3 4 5; do
+            if ! git pull --rebase origin "$GITHUB_REF_NAME"; then
+              git rebase --abort || true
+              echo "::error::同期に失敗しました。データを上書きせず停止します。"
+              exit 1
+            fi
+            if git push origin "HEAD:$GITHUB_REF_NAME"; then
+              pushed=true
+              break
+            fi
+            sleep 10
+          done
+          if [[ "$pushed" != true ]]; then
+            echo "::error::Pushに5回失敗しました。"
+            exit 1
+          fi
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
+      - name: 保存失敗時のデータ退避
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-recovery-${{ github.run_id }}
+          path: keirin_data/
+          retention-days: 7
       - name: 次の月を即座に起動
-        # force_year指定の並列実行時はカスケードしない（無限増殖防止）
-        if: steps.git_push.outputs.has_changes == 'true' && github.event.inputs.force_year == ''
+        if: success() && steps.git_push.outputs.has_changes == 'true' && github.event.inputs.force_year == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -90,9 +96,6 @@ jobs:
           print(remaining)
           ")
           echo "残り: ${REMAINING}ヶ月"
-          if [ "$REMAINING" -gt "0" ]; then
-            echo "次の月を即座に起動..."
-            gh workflow run scrape.yml --repo $GITHUB_REPOSITORY
-          else
-            echo "全月収集完了！"
+          if [ "$REMAINING" -gt 0 ]; then
+            gh workflow run scrape.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
           fi
