@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -37,7 +38,7 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           FORCE_YEAR: ${{ github.event.inputs.force_year }}
           FORCE_MONTH: ${{ github.event.inputs.force_month }}
-        run: python scripts/auto_runner.py
+        run: python scripts/daily_runner.py
       - name: CSVをGitにコミット＆プッシュ
         if: always()
         id: git_push
@@ -75,27 +76,3 @@ jobs:
           name: scrape-recovery-${{ github.run_id }}
           path: keirin_data/
           retention-days: 7
-      - name: 次の月を即座に起動
-        if: success() && steps.git_push.outputs.has_changes == 'true' && github.event.inputs.force_year == ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          REMAINING=$(python -c "
-          from pathlib import Path
-          from datetime import datetime
-          data_dir = Path('keirin_data')
-          now = datetime.now()
-          remaining = 0
-          y, m = 2023, 1
-          while (y, m) <= (now.year, now.month):
-              if not (data_dir / f'{y}_{m:02d}_keirin.csv').exists():
-                  remaining += 1
-              m += 1
-              if m > 12:
-                  m, y = 1, y + 1
-          print(remaining)
-          ")
-          echo "残り: ${REMAINING}ヶ月"
-          if [ "$REMAINING" -gt 0 ]; then
-            gh workflow run scrape.yml --ref "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
-          fi
